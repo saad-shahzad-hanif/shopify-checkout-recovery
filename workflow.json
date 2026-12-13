@@ -1,0 +1,1137 @@
+{
+  "name": "Shopify Checkout Recovery",
+  "nodes": [
+    {
+      "parameters": {},
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        -256
+      ],
+      "id": "97a9cb80-b1f3-43f4-9cbc-981a439dbcce",
+      "name": "When clicking \u2018Execute workflow\u2019"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://your-store.myshopify.com/admin/oauth/access_token",
+        "sendBody": true,
+        "contentType": "form-urlencoded",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "grant_type",
+              "value": "client_credentials"
+            },
+            {
+              "name": "client_id",
+              "value": "YOUR_SHOPIFY_CLIENT_ID"
+            },
+            {
+              "name": "client_secret",
+              "value": "YOUR_SHOPIFY_CLIENT_SECRET"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        224,
+        -352
+      ],
+      "id": "6fb8e09c-bbe6-461b-9833-fc323e2a4279",
+      "name": "Get Shopify Access Token"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://your-store.myshopify.com/admin/api/2026-10/graphql.json",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-Shopify-Access-Token",
+              "value": "={{ $json.access_token }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "=application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "{\n  \"query\": \"{ products(first: 10) { nodes { id title handle status } } }\"\n}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        448,
+        -448
+      ],
+      "id": "25cadb15-511f-425b-bd1d-cf845a43bd8f",
+      "name": "Get Shopify Products."
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://your-store.myshopify.com/admin/api/2026-10/graphql.json",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-Shopify-Access-Token",
+              "value": "={{ $json.access_token }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "=application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "{\n  \"query\": \"{ abandonedCheckouts(first: 20, reverse: true) { nodes { id name createdAt updatedAt completedAt abandonedCheckoutUrl customer { id firstName lastName defaultEmailAddress { emailAddress } } totalPriceSet { shopMoney { amount currencyCode } } } pageInfo { hasNextPage endCursor } } }\"\n}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        448,
+        -256
+      ],
+      "id": "b94cf3cd-ac45-4531-880f-ce60bd868bc5",
+      "name": "Get Abandoned Checkouts"
+    },
+    {
+      "parameters": {
+        "jsCode": "const response = $input.first().json;\n\nif (response.errors?.length) {\n  throw new Error(JSON.stringify(response.errors));\n}\n\nconst checkouts = response.data?.abandonedCheckouts;\n\nif (!checkouts || !Array.isArray(checkouts.nodes)) {\n  throw new Error(\"Invalid Shopify API response\");\n}\n\nreturn [{\n  json: {\n    checkouts: checkouts.nodes,\n    totalFetched: checkouts.nodes.length,\n    hasNextPage: checkouts.pageInfo?.hasNextPage ?? false,\n    endCursor: checkouts.pageInfo?.endCursor ?? null\n  }\n}];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        672,
+        -256
+      ],
+      "id": "bdf2ea1d-7b2a-43e0-bf4d-927512b18a42",
+      "name": "Validate API Response"
+    },
+    {
+      "parameters": {
+        "fieldToSplitOut": "checkouts",
+        "options": {
+          "destinationFieldName": "checkouts"
+        }
+      },
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1.1,
+      "position": [
+        896,
+        -256
+      ],
+      "id": "04734ce1-fd8d-44fc-a928-30a870c2ce70",
+      "name": "Split Checkouts"
+    },
+    {
+      "parameters": {
+        "jsCode": "const minimumAgeMinutes = 15;\nconst maximumAgeHours = 24;\nconst now = Date.now();\n\nreturn $input.all().filter(item => {\n  const checkout = item.json.checkouts;\n\n  if (!checkout?.id) return false;\n\n  if (checkout.completedAt !== null) return false;\n\n  const updatedAt = Date.parse(checkout.updatedAt);\n\n  if (!Number.isFinite(updatedAt)) return false;\n\n  const ageMinutes = (now - updatedAt) / 60000;\n\n  return ageMinutes >= minimumAgeMinutes &&\n         ageMinutes <= maximumAgeHours * 60;\n});"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1120,
+        -256
+      ],
+      "id": "e8a3daa2-2167-4dab-96a8-8b80d16cc1d3",
+      "name": "Filter Eligible Checkouts"
+    },
+    {
+      "parameters": {
+        "jsCode": "return $input.all().flatMap((item, index) => {\n  const checkout = item.json.checkouts;\n\n  const email =\n    checkout.customer?.defaultEmailAddress?.emailAddress;\n\n  const recoveryUrl = checkout.abandonedCheckoutUrl;\n\n  if (!email || !recoveryUrl) {\n    return [];\n  }\n\n  return [{\n    json: {\n      checkout_id: checkout.id,\n      checkout_name: checkout.name,\n      customer_id: checkout.customer?.id ?? null,\n      customer_name: checkout.customer?.firstName || \"Customer\",\n      customer_email: email.trim(),\n      recovery_url: recoveryUrl,\n      cart_value: Number(\n        checkout.totalPriceSet.shopMoney.amount\n      ),\n      currency: checkout.totalPriceSet.shopMoney.currencyCode,\n      abandoned_at: checkout.updatedAt,\n      campaign_type: \"abandoned_checkout\",\n      reminder_number: 1,\n      deduplication_key: `${checkout.id}:abandoned_checkout:1`\n    },\n    pairedItem: { item: index }\n  }];\n});"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1344,
+        -256
+      ],
+      "id": "91678038-34cf-4bc5-8342-8c4a5f80f34d",
+      "name": "Prepare Customer Data"
+    },
+    {
+      "parameters": {
+        "operation": "rowNotExists",
+        "dataTableId": {
+          "__rl": true,
+          "value": "",
+          "mode": "list"
+        },
+        "matchType": "allConditions",
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "deduplication_key",
+              "keyValue": "={{ $json.deduplication_key }}"
+            }
+          ]
+        }
+      },
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        1792,
+        -256
+      ],
+      "id": "805a0835-2eba-43b0-9f2c-5668c3cce2fb",
+      "name": "If row does not exist"
+    },
+    {
+      "parameters": {
+        "dataTableId": {
+          "__rl": true,
+          "value": "",
+          "mode": "list"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "deduplication_key": "={{ $json.deduplication_key }}",
+            "checkout_id": "={{ $json.checkout_id }}",
+            "customer_email": "={{ $json.customer_email }}",
+            "campaign_type": "={{ $json.campaign_type }}",
+            "reminder_number": "={{ $json.reminder_number }}",
+            "status": "pending"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "deduplication_key",
+              "displayName": "deduplication_key",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "checkout_id",
+              "displayName": "checkout_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "customer_email",
+              "displayName": "customer_email",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "campaign_type",
+              "displayName": "campaign_type",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "reminder_number",
+              "displayName": "reminder_number",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "number",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "status",
+              "displayName": "status",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "sent_at",
+              "displayName": "sent_at",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "dateTime",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "provider_message_id",
+              "displayName": "provider_message_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "error_message",
+              "displayName": "error_message",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": false
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        2240,
+        -256
+      ],
+      "id": "e044d17d-63e3-4506-a871-f3ac49757245",
+      "name": "Create Pending Email Record"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const customer = $('Prepare Customer Data').item.json;\nconst record = $input.item.json;\n\nconst escapeHtml = (value) => String(value ?? \"\")\n  .replace(/&/g, \"&amp;\")\n  .replace(/</g, \"&lt;\")\n  .replace(/>/g, \"&gt;\")\n  .replace(/\"/g, \"&quot;\")\n  .replace(/'/g, \"&#39;\");\n\nconst name = escapeHtml(customer.customer_name || \"Customer\");\n\nconst rawUrl = String(customer.recovery_url ?? \"\").trim();\n\nif (!/^https:\\/\\/[a-zA-Z0-9.-]+(?:\\/|$)/.test(rawUrl)) {\n  throw new Error(\"Invalid recovery URL\");\n}\n\nconst recoveryUrl = escapeHtml(rawUrl);\n\nconst amount = escapeHtml(\n  Number(customer.cart_value).toLocaleString(\"en-PK\", {\n    minimumFractionDigits: 2,\n    maximumFractionDigits: 2\n  })\n);\n\nconst currency = escapeHtml(customer.currency);\n\nconst subject = \"You left something behind!\";\n\nconst html = `\n<div style=\"background:#f4f4f4;padding:24px;font-family:Arial,sans-serif;\">\n  <div style=\"max-width:600px;margin:auto;background:white;border-radius:12px;overflow:hidden;\">\n\n    <div style=\"background:#111111;color:white;padding:25px;text-align:center;\">\n      <h1 style=\"margin:0;\">DEVTRICA CHECK</h1>\n    </div>\n\n    <div style=\"padding:30px;text-align:center;\">\n\n      <h2>Still thinking about it?</h2>\n\n      <p>Hi ${name},</p>\n\n      <p>We noticed you haven't completed your checkout yet. You can return to your checkout using the link below.</p>\n\n      <div style=\"background:#f5f5f5;padding:20px;border-radius:8px;margin:25px 0;\">\n        <p>Your checkout value</p>\n        <h2>${currency} ${amount}</h2>\n      </div>\n\n      <a href=\"${recoveryUrl}\"\n         style=\"background:#111111;color:white;padding:15px 30px;text-decoration:none;border-radius:6px;display:inline-block;\">\n        Complete My Purchase\n      </a>\n\n      <p style=\"margin-top:30px;\">\n        Thank you for shopping with Devtrica Check.\n      </p>\n\n    </div>\n\n    <div style=\"background:#eeeeee;padding:20px;text-align:center;font-size:12px;color:#666;\">\n      Devtrica Check | Test Recovery Email\n    </div>\n\n  </div>\n</div>\n`;\n\nreturn {\n  json: {\n    ...customer,\n    log_id: record.id,\n    email_subject: subject,\n    email_html: html\n  }\n};"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2464,
+        -256
+      ],
+      "id": "588ae3fd-1211-4f95-8336-989ed1a568b0",
+      "name": "Create Pending Email Record1"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.brevo.com/v3/smtp/email",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "=Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "=json",
+        "jsonBody": "={{ ({\n  sender: {\n    name: \"Devtrica Check\",\n    email: \"sender@example.invalid\"\n  },\n  to: [\n    {\n      email: \"test@example.invalid\"\n    }\n  ],\n  subject: $json.email_subject,\n  htmlContent: $json.email_html\n}) }}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        3360,
+        -352
+      ],
+      "id": "c2e05cf4-9e0c-4709-a878-773cfdce1605",
+      "name": "Send Recovery Email",
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "operation": "update",
+        "dataTableId": {
+          "__rl": true,
+          "value": "",
+          "mode": "list"
+        },
+        "matchType": "allConditions",
+        "filters": {
+          "conditions": [
+            {
+              "keyValue": "={{ $('Create Pending Email Record1').item.json.log_id }}"
+            }
+          ]
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "status": "accepted",
+            "sent_at": "={{ $now.toISO() }}",
+            "provider_message_id": "={{ $json.messageId }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "deduplication_key",
+              "displayName": "deduplication_key",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": true
+            },
+            {
+              "id": "checkout_id",
+              "displayName": "checkout_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": true
+            },
+            {
+              "id": "customer_email",
+              "displayName": "customer_email",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": true
+            },
+            {
+              "id": "campaign_type",
+              "displayName": "campaign_type",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": true
+            },
+            {
+              "id": "reminder_number",
+              "displayName": "reminder_number",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "number",
+              "readOnly": false,
+              "removed": true
+            },
+            {
+              "id": "status",
+              "displayName": "status",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "sent_at",
+              "displayName": "sent_at",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "dateTime",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "provider_message_id",
+              "displayName": "provider_message_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "error_message",
+              "displayName": "error_message",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": false
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        3584,
+        -448
+      ],
+      "id": "394ae388-5236-4a72-9a7d-20a8bf485d19",
+      "name": "Update row(s)"
+    },
+    {
+      "parameters": {
+        "operation": "update",
+        "dataTableId": {
+          "__rl": true,
+          "value": "",
+          "mode": "list"
+        },
+        "matchType": "allConditions",
+        "filters": {
+          "conditions": [
+            {
+              "keyValue": "={{ $('Create Pending Email Record1').item.json.log_id }}"
+            }
+          ]
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "status": "={{ $json.error?.message || $json.message || \"Email request failed\" }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "deduplication_key",
+              "displayName": "deduplication_key",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": true
+            },
+            {
+              "id": "checkout_id",
+              "displayName": "checkout_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": true
+            },
+            {
+              "id": "customer_email",
+              "displayName": "customer_email",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": true
+            },
+            {
+              "id": "campaign_type",
+              "displayName": "campaign_type",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": true
+            },
+            {
+              "id": "reminder_number",
+              "displayName": "reminder_number",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "number",
+              "readOnly": false,
+              "removed": true
+            },
+            {
+              "id": "status",
+              "displayName": "status",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "sent_at",
+              "displayName": "sent_at",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "dateTime",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "provider_message_id",
+              "displayName": "provider_message_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "error_message",
+              "displayName": "error_message",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": false
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        3584,
+        -256
+      ],
+      "id": "1bb30b99-c240-4357-b5b5-3be6a1960f9d",
+      "name": "Update Failed Email"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://your-store.myshopify.com/admin/api/2026-10/graphql.json",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-Shopify-Access-Token",
+              "value": "={{ $('Get Shopify Access Token').first().json.access_token }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ ({\n  query: `\n    query VerifyCheckout($id: ID!) {\n      node(id: $id) {\n        ... on AbandonedCheckout {\n          id\n          completedAt\n          updatedAt\n        }\n      }\n    }\n  `,\n  variables: {\n    id: $json.checkout_id\n  }\n}) }}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        2688,
+        -256
+      ],
+      "id": "6cd882ab-3b99-4793-8fdd-622f3cd95477",
+      "name": "Verify Checkout Status"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 4
+          },
+          "conditions": [
+            {
+              "id": "13daeb1c-9c9b-4115-89c4-4b3b1ad09950",
+              "leftValue": "={{ !$json.errors?.length && !!$json.data?.node?.id && $json.data.node.completedAt === null }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            },
+            {
+              "id": "4464f22f-0bbe-45a0-9976-b1f6a6ac2603",
+              "leftValue": "",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "equals",
+                "name": "filter.operator.equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.4,
+      "position": [
+        2912,
+        -256
+      ],
+      "id": "2bd998fb-4b87-4937-a7d9-23cc1bcec8d6",
+      "name": "Check Purchase Status"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const original = $('Create Pending Email Record1').item.json;\n\nreturn {\n  json: {\n    ...original,\n    purchase_verified: true,\n    verified_at: new Date().toISOString()\n  }\n};"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3136,
+        -352
+      ],
+      "id": "a8bff604-0af2-4a70-991d-3da2a151b59e",
+      "name": "Restore Email Data"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const original = $('Create Pending Email Record1').item.json;\nconst response = $input.item.json;\nconst checkout = response.data?.node;\n\nlet status;\nlet reason;\n\nif (response.errors?.length) {\n  status = \"verification_failed\";\n  reason = \"Shopify API returned an error\";\n} else if (!checkout?.id) {\n  status = \"verification_failed\";\n  reason = \"Checkout could not be found\";\n} else if (checkout.completedAt) {\n  status = \"cancelled\";\n  reason = \"Customer already completed purchase\";\n} else {\n  status = \"verification_failed\";\n  reason = \"Unable to verify checkout status\";\n}\n\nreturn {\n  json: {\n    ...original,\n    status: status,\n    error_message: reason\n  }\n};"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3136,
+        -160
+      ],
+      "id": "89d20e76-f411-4d23-914d-df685c07a873",
+      "name": "Handle Skipped Checkout"
+    },
+    {
+      "parameters": {
+        "operation": "update",
+        "dataTableId": {
+          "__rl": true,
+          "value": "",
+          "mode": "list"
+        },
+        "matchType": "allConditions",
+        "filters": {
+          "conditions": [
+            {
+              "keyValue": "={{ $json.log_id }}"
+            }
+          ]
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "status": "={{ $json.status }}",
+            "error_message": "={{ $json.error_message }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "deduplication_key",
+              "displayName": "deduplication_key",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": true
+            },
+            {
+              "id": "checkout_id",
+              "displayName": "checkout_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": true
+            },
+            {
+              "id": "customer_email",
+              "displayName": "customer_email",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": true
+            },
+            {
+              "id": "campaign_type",
+              "displayName": "campaign_type",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": true
+            },
+            {
+              "id": "reminder_number",
+              "displayName": "reminder_number",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "number",
+              "readOnly": false,
+              "removed": true
+            },
+            {
+              "id": "status",
+              "displayName": "status",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "sent_at",
+              "displayName": "sent_at",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "dateTime",
+              "readOnly": false,
+              "removed": true
+            },
+            {
+              "id": "provider_message_id",
+              "displayName": "provider_message_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": true
+            },
+            {
+              "id": "error_message",
+              "displayName": "error_message",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": false
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        3360,
+        -160
+      ],
+      "id": "5c114fd7-4d22-401b-a83a-7bfe870b5b84",
+      "name": "Update Skipped Record"
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes"
+            }
+          ]
+        }
+      },
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.4,
+      "position": [
+        0,
+        -448
+      ],
+      "id": "1aadb48c-ed42-4579-bcf5-10ead50f8c8b",
+      "name": "Schedule Trigger"
+    },
+    {
+      "parameters": {
+        "jsCode": "const customers = new Map();\n\nfor (const [index, item] of $input.all().entries()) {\n  const email = String(item.json.customer_email || \"\")\n    .trim()\n    .toLowerCase();\n\n  if (!email) continue;\n\n  const existing = customers.get(email);\n\n  if (\n    !existing ||\n    Date.parse(item.json.abandoned_at) >\n    Date.parse(existing.json.abandoned_at)\n  ) {\n    customers.set(email, {\n      json: {\n        ...item.json,\n        customer_email: email\n      },\n      pairedItem: { item: index }\n    });\n  }\n}\n\nreturn Array.from(customers.values());"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1568,
+        -256
+      ],
+      "id": "f0a6266f-7ac1-427e-8801-b0d55ce68ee1",
+      "name": "Deduplicate Customers"
+    },
+    {
+      "parameters": {
+        "operation": "rowNotExists",
+        "dataTableId": {
+          "__rl": true,
+          "value": "",
+          "mode": "list"
+        },
+        "matchType": "allConditions",
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "customer_email",
+              "keyValue": "={{ $json.customer_email }}"
+            },
+            {
+              "keyName": "sent_at",
+              "keyValue": "={{ $now.minus({ hours: 24 }).toISO() }}"
+            }
+          ]
+        }
+      },
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        2016,
+        -256
+      ],
+      "id": "37bd7715-9ea4-46d4-afff-47dd984ab614",
+      "name": "Check Customer Cooldown"
+    }
+  ],
+  "connections": {
+    "When clicking \u2018Execute workflow\u2019": {
+      "main": [
+        [
+          {
+            "node": "Get Shopify Access Token",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Shopify Access Token": {
+      "main": [
+        [
+          {
+            "node": "Get Shopify Products.",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Get Abandoned Checkouts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Abandoned Checkouts": {
+      "main": [
+        [
+          {
+            "node": "Validate API Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate API Response": {
+      "main": [
+        [
+          {
+            "node": "Split Checkouts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Split Checkouts": {
+      "main": [
+        [
+          {
+            "node": "Filter Eligible Checkouts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Filter Eligible Checkouts": {
+      "main": [
+        [
+          {
+            "node": "Prepare Customer Data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Customer Data": {
+      "main": [
+        [
+          {
+            "node": "Deduplicate Customers",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "If row does not exist": {
+      "main": [
+        [
+          {
+            "node": "Check Customer Cooldown",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create Pending Email Record": {
+      "main": [
+        [
+          {
+            "node": "Create Pending Email Record1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create Pending Email Record1": {
+      "main": [
+        [
+          {
+            "node": "Verify Checkout Status",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Recovery Email": {
+      "main": [
+        [
+          {
+            "node": "Update row(s)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Update Failed Email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Verify Checkout Status": {
+      "main": [
+        [
+          {
+            "node": "Check Purchase Status",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check Purchase Status": {
+      "main": [
+        [
+          {
+            "node": "Restore Email Data",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Handle Skipped Checkout",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Restore Email Data": {
+      "main": [
+        [
+          {
+            "node": "Send Recovery Email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Handle Skipped Checkout": {
+      "main": [
+        [
+          {
+            "node": "Update Skipped Record",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Schedule Trigger": {
+      "main": [
+        [
+          {
+            "node": "Get Shopify Access Token",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Deduplicate Customers": {
+      "main": [
+        [
+          {
+            "node": "If row does not exist",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check Customer Cooldown": {
+      "main": [
+        [
+          {
+            "node": "Create Pending Email Record",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  }
+}

@@ -1,0 +1,16 @@
+const fs=require('node:fs'), assert=require('node:assert/strict');
+const nodes=JSON.parse(fs.readFileSync('workflow.json')).nodes;
+const run=(i,input,lookup)=>new Function('$input','$',nodes[i].parameters.jsCode)(input,lookup);
+const rows=(...items)=>({all:()=>items.map(json=>({json}))});
+const checkout=age=>({checkouts:{id:'demo',completedAt:null,updatedAt:new Date(Date.now()-age*60000).toISOString()}});
+assert.equal(run(6,rows(checkout(5),checkout(25),checkout(1500))).length,1);
+assert.equal(run(7,rows(checkout(30))).length,0);
+const customer={customer_name:'Ayesha',customer_email:'test@example.invalid',recovery_url:'https://example.invalid/checkout',cart_value:4250,currency:'PKR'};
+const merged=run(20,rows({...customer,abandoned_at:'2026-01-01'}, {...customer,abandoned_at:'2026-01-02'}));
+assert.equal(merged.length,1);
+assert.equal(merged[0].json.abandoned_at,'2026-01-02');
+const render=c=>run(10,{item:{json:{id:1}}},()=>({item:{json:c}})).json.email_html;
+assert.throws(()=>render({...customer,recovery_url:'http://example.invalid'}));
+assert.ok(render(customer).includes('Ayesha'));
+fs.writeFileSync('sample.html',render(customer));
+console.log('Local checks passed');
